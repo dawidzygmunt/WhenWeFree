@@ -13,7 +13,6 @@ interface UseTimeGridSelectionOptions {
   disabled?: boolean;
   dates: string[]; // Array of date keys in order
   times: number[]; // Array of time slots in order
-  isMobile?: boolean; // Use tap-to-toggle instead of drag on mobile
 }
 
 interface SelectionState {
@@ -27,7 +26,7 @@ interface SelectionState {
 interface TouchState {
   startX: number;
   startY: number;
-  slotKey: string | null;
+  slotKey: string;
   moved: boolean;
 }
 
@@ -83,7 +82,6 @@ export function useTimeGridSelection({
   disabled = false,
   dates,
   times,
-  isMobile = false,
 }: UseTimeGridSelectionOptions) {
   const [state, setState] = useState<SelectionState>({
     isSelecting: false,
@@ -94,30 +92,32 @@ export function useTimeGridSelection({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Track touch state for mobile tap detection
+  // Touch uses tap-to-toggle, so dragging a finger can scroll the page
   const touchStateRef = useRef<TouchState | null>(null);
 
   const getSlotFromElement = useCallback((element: Element | null): string | null => {
     if (!element) return null;
-    const slotElement = element.closest("[data-slot]");
-    return slotElement?.getAttribute("data-slot") || null;
+    const slotElement = element.closest("[data-time-slot]");
+    return slotElement?.getAttribute("data-time-slot") || null;
   }, []);
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
       if (disabled) return;
 
-      // On mobile, handle via touch events instead (tap-to-toggle)
-      // pointerType "touch" indicates a touch event on mobile
-      if (isMobile && e.pointerType === "touch") {
-        return; // Let touch events handle this
-      }
-
       const slotKey = getSlotFromElement(e.target as Element);
       if (!slotKey) return;
 
       const indices = getSlotIndices(slotKey, dates, times);
       if (!indices) return;
+
+      if (e.pointerType === "touch") {
+        // A second finger means a gesture such as pinch zoom, not a tap
+        touchStateRef.current = e.isPrimary
+          ? { startX: e.clientX, startY: e.clientY, slotKey, moved: false }
+          : null;
+        return;
+      }
 
       e.preventDefault();
 
@@ -133,13 +133,20 @@ export function useTimeGridSelection({
       // Capture pointer for smooth dragging
       (e.target as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [disabled, existingSelection, getSlotFromElement, dates, times, isMobile]
+    [disabled, existingSelection, getSlotFromElement, dates, times]
   );
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent) => {
-      // On mobile, don't handle pointer move for touch - allow native scroll
-      if (isMobile && e.pointerType === "touch") {
+      if (e.pointerType === "touch") {
+        const touch = touchStateRef.current;
+        if (
+          touch &&
+          (Math.abs(e.clientX - touch.startX) > TOUCH_MOVE_THRESHOLD ||
+            Math.abs(e.clientY - touch.startY) > TOUCH_MOVE_THRESHOLD)
+        ) {
+          touch.moved = true;
+        }
         return;
       }
 
@@ -158,13 +165,19 @@ export function useTimeGridSelection({
         endSlot: indices,
       }));
     },
-    [state.isSelecting, disabled, getSlotFromElement, dates, times, isMobile]
+    [state.isSelecting, disabled, getSlotFromElement, dates, times]
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent) => {
-      // On mobile touch, handled by touch events
-      if (isMobile && e.pointerType === "touch") {
+      if (e.pointerType === "touch") {
+        const touch = touchStateRef.current;
+        touchStateRef.current = null;
+        if (!touch || touch.moved) return;
+
+        const newSelection = new Set(existingSelection);
+        if (!newSelection.delete(touch.slotKey)) newSelection.add(touch.slotKey);
+        onSelectionChange(Array.from(newSelection).map(parseSlotKey));
         return;
       }
 
@@ -202,7 +215,7 @@ export function useTimeGridSelection({
         endSlot: null,
       });
     },
-    [state, existingSelection, onSelectionChange, dates, times, isMobile]
+    [state, existingSelection, onSelectionChange, dates, times]
   );
 
   // Prevent context menu during selection
@@ -212,125 +225,16 @@ export function useTimeGridSelection({
     }
   }, [state.isSelecting]);
 
-  // Handle touch events for mobile
-  const handleTouchStart = useCallback(
-    (e: React.TouchEvent) => {
-      if (disabled) return;
-
-      const touch = e.touches[0];
-      const element = document.elementFromPoint(touch.clientX, touch.clientY);
-      const slotKey = getSlotFromElement(element);
-
-      // On mobile: record touch start position for tap detection
-      // We'll decide on touchEnd whether it was a tap or scroll
-      if (isMobile) {
-        touchStateRef.current = {
-          startX: touch.clientX,
-          startY: touch.clientY,
-          slotKey: slotKey, // May be null if touched header or empty area
-          moved: false,
-        };
-        return;
-      }
-
-      // Desktop touch: start drag selection
-      if (!slotKey) return;
-
-      const indices = getSlotIndices(slotKey, dates, times);
-      if (!indices) return;
-
-      const mode = existingSelection.has(slotKey) ? "deselect" : "select";
-
-      setState({
-        isSelecting: true,
-        mode,
-        startSlot: indices,
-        endSlot: indices,
-      });
-    },
-    [disabled, existingSelection, getSlotFromElement, dates, times, isMobile]
-  );
-
-  const handleTouchMove = useCallback(
-    (e: React.TouchEvent) => {
-      // On mobile: track if finger moved significantly (indicates scroll, not tap)
-      if (isMobile && touchStateRef.current) {
-        const touch = e.touches[0];
-        const deltaX = Math.abs(touch.clientX - touchStateRef.current.startX);
-        const deltaY = Math.abs(touch.clientY - touchStateRef.current.startY);
-
-        if (deltaX > TOUCH_MOVE_THRESHOLD || deltaY > TOUCH_MOVE_THRESHOLD) {
-          touchStateRef.current.moved = true;
-        }
-        return; // Allow native scroll
-      }
-
-      if (!state.isSelecting || disabled) return;
-
-      e.preventDefault(); // Prevent scrolling (desktop touch only)
-
-      const touch = e.touches[0];
-      const element = document.elementFromPoint(touch.clientX, touch.clientY);
-      const slotKey = getSlotFromElement(element);
-
-      if (!slotKey) return;
-
-      const indices = getSlotIndices(slotKey, dates, times);
-      if (!indices) return;
-
-      setState((prev) => ({
-        ...prev,
-        endSlot: indices,
-      }));
-    },
-    [state.isSelecting, disabled, getSlotFromElement, dates, times, isMobile]
-  );
-
-  const handleTouchEnd = useCallback(() => {
-    // On mobile: execute tap-to-toggle only if finger didn't move (wasn't scrolling)
-    if (isMobile) {
-      const touchState = touchStateRef.current;
-      touchStateRef.current = null;
-
-      if (touchState && !touchState.moved && touchState.slotKey) {
-        const newSelection = new Set(existingSelection);
-        if (newSelection.has(touchState.slotKey)) {
-          newSelection.delete(touchState.slotKey);
-        } else {
-          newSelection.add(touchState.slotKey);
-        }
-        const slots = Array.from(newSelection).map(parseSlotKey);
-        onSelectionChange(slots);
-      }
-      return;
-    }
-
-    if (!state.isSelecting || !state.startSlot || !state.endSlot) return;
-
-    // Compute rectangle selection
-    const rectangleSlots = getSlotsInRectangle(state.startSlot, state.endSlot, dates, times);
-
-    // Apply selection/deselection
-    const newSelection = new Set(existingSelection);
-
-    rectangleSlots.forEach((slotKey) => {
-      if (state.mode === "select") {
-        newSelection.add(slotKey);
-      } else {
-        newSelection.delete(slotKey);
-      }
-    });
-
-    const slots = Array.from(newSelection).map(parseSlotKey);
-    onSelectionChange(slots);
-
+  // The browser took over the pointer, e.g. to scroll: drop the gesture
+  const handlePointerCancel = useCallback(() => {
+    touchStateRef.current = null;
     setState({
       isSelecting: false,
       mode: "select",
       startSlot: null,
       endSlot: null,
     });
-  }, [state, existingSelection, onSelectionChange, dates, times, isMobile]);
+  }, []);
 
   // Bulk selection functions for mobile
   const selectColumn = useCallback(
@@ -467,11 +371,8 @@ export function useTimeGridSelection({
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,
       onPointerUp: handlePointerUp,
-      onPointerLeave: handlePointerUp,
+      onPointerCancel: handlePointerCancel,
       onContextMenu: handleContextMenu,
-      onTouchStart: handleTouchStart,
-      onTouchMove: handleTouchMove,
-      onTouchEnd: handleTouchEnd,
     },
   };
 }

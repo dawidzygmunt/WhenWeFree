@@ -27,14 +27,15 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { CalendarIcon, Loader2 } from "lucide-react";
-import { format, addDays } from "date-fns";
+import { format, addDays, differenceInCalendarDays } from "date-fns";
 import { pl } from "date-fns/locale";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { formatTimeForDisplay } from "@/lib/time-utils";
+import { MAX_EVENT_DAYS } from "@/lib/validations";
 import { DateRange } from "react-day-picker";
 
-const TIME_OPTIONS = Array.from({ length: 48 }, (_, i) => ({
+const TIME_OPTIONS = Array.from({ length: 49 }, (_, i) => ({
   value: i * 30,
   label: formatTimeForDisplay(i * 30),
 }));
@@ -65,6 +66,11 @@ export default function NewEventPage() {
       return;
     }
 
+    if (differenceInCalendarDays(dateRange.to, dateRange.from) >= MAX_EVENT_DAYS) {
+      toast.error(`Wydarzenie może trwać maksymalnie ${MAX_EVENT_DAYS} dni`);
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -79,6 +85,7 @@ export default function NewEventPage() {
           startTime: timeRange[0],
           endTime: timeRange[1],
           slotDuration,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }),
       });
 
@@ -194,6 +201,7 @@ export default function NewEventPage() {
                   min={0}
                   max={1440}
                   step={30}
+                  minStepsBetweenThumbs={1}
                   className="w-full"
                 />
               </div>

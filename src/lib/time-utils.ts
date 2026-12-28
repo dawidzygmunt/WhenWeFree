@@ -1,4 +1,4 @@
-import { format, addDays, eachDayOfInterval, parseISO } from "date-fns";
+import { format, eachDayOfInterval, parseISO } from "date-fns";
 import { pl } from "date-fns/locale";
 
 /**
@@ -80,6 +80,14 @@ export function formatShortDate(date: Date | string): string {
  */
 export function getDateKey(date: Date): string {
   return format(date, "yyyy-MM-dd");
+}
+
+/**
+ * Get the YYYY-MM-DD key of a date-only database column.
+ * Prisma returns those as midnight UTC, so the local time zone must not be used.
+ */
+export function utcDateKey(date: Date): string {
+  return date.toISOString().slice(0, 10);
 }
 
 /**

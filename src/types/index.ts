@@ -68,9 +68,22 @@ export interface UpdateAvailabilityInput {
   slots: TimeSlot[];
 }
 
+// GET /api/events/[slug]
 export interface EventResponse {
-  event: Event;
-  participants: Participant[];
+  event: {
+    id: string;
+    slug: string;
+    title: string;
+    description: string | null;
+    startDate: string; // YYYY-MM-DD
+    endDate: string; // YYYY-MM-DD
+    startTime: number;
+    endTime: number;
+    slotDuration: number;
+    timezone: string;
+    createdAt: string;
+  };
+  participants: { id: string; name: string }[];
   availability: AvailabilityHeatmapData;
   totalParticipants: number;
 }

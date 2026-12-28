@@ -2,7 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { nanoid } from "nanoid";
 import prisma from "@/lib/prisma";
+import { errorResponse, parseBody } from "@/lib/api";
+import { isRateLimited } from "@/lib/rate-limit";
+import { utcDateKey } from "@/lib/time-utils";
 import { createEventSchema } from "@/lib/validations";
+
+function serializeEvent<T extends { startDate: Date; endDate: Date }>(event: T) {
+  return {
+    ...event,
+    startDate: utcDateKey(event.startDate),
+    endDate: utcDateKey(event.endDate),
+  };
+}
 
 // POST /api/events - Create a new event
 export async function POST(request: NextRequest) {
@@ -16,17 +27,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
-    const validationResult = createEventSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        { error: "Nieprawidłowe dane", details: validationResult.error.flatten() },
-        { status: 400 }
-      );
+    if (isRateLimited(`create-event:${userId}`, 20)) {
+      return errorResponse("Zbyt wiele prób. Spróbuj ponownie za chwilę.", 429);
     }
 
-    const data = validationResult.data;
+    const body = await parseBody(request, createEventSchema);
+    if (body.response) return body.response;
+    const { data } = body;
 
     // Find or create user
     let user = await prisma.user.findUnique({
@@ -65,7 +72,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return NextResponse.json({ event }, { status: 201 });
+    return NextResponse.json({ event: serializeEvent(event) }, { status: 201 });
   } catch (error) {
     console.error("Error creating event:", error);
     return NextResponse.json(
@@ -105,7 +112,7 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
     });
 
-    return NextResponse.json({ events });
+    return NextResponse.json({ events: events.map(serializeEvent) });
   } catch (error) {
     console.error("Error fetching events:", error);
     return NextResponse.json(

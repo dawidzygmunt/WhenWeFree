@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { errorResponse, parseBody, rateLimit } from "@/lib/api";
+import { dedupeSlots, isSlotInGrid } from "@/lib/availability";
+import { verifyEditToken } from "@/lib/edit-token";
+import { utcDateKey } from "@/lib/time-utils";
 import { updateAvailabilitySchema } from "@/lib/validations";
 
 type TransactionClient = Omit<typeof prisma, "$connect" | "$disconnect" | "$on" | "$transaction" | "$extends">;
@@ -39,7 +43,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       participantNames[participant.id] = participant.name;
 
       for (const slot of participant.availabilities) {
-        const dateKey = slot.date.toISOString().split("T")[0];
+        const dateKey = utcDateKey(slot.date);
 
         if (!availability[dateKey]) {
           availability[dateKey] = {};
@@ -67,63 +71,48 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   }
 }
 
-// PUT /api/events/[slug]/availability - Update participant availability
+// PUT /api/events/[slug]/availability - Replace the participant's availability
 export async function PUT(request: NextRequest, { params }: RouteParams) {
   try {
+    const limited = rateLimit(request, "save", 300);
+    if (limited) return limited;
+
     const { slug } = await params;
-    const body = await request.json();
+    const body = await parseBody(request, updateAvailabilitySchema);
+    if (body.response) return body.response;
+    const { participantId, token } = body.data;
 
-    const { participantId, slots } = body;
-
-    if (!participantId) {
-      return NextResponse.json(
-        { error: "ID uczestnika jest wymagane" },
-        { status: 400 }
-      );
-    }
-
-    const validationResult = updateAvailabilitySchema.safeParse({ slots });
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        { error: "Nieprawidłowe dane", details: validationResult.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const event = await prisma.event.findUnique({
-      where: { slug },
+    const participant = await prisma.participant.findFirst({
+      where: { id: participantId, event: { slug } },
+      select: { editTokenHash: true, event: true },
     });
 
-    if (!event) {
-      return NextResponse.json(
-        { error: "Wydarzenie nie zostało znalezione" },
-        { status: 404 }
-      );
+    if (!participant || !verifyEditToken(token, participant.editTokenHash)) {
+      return errorResponse("Nie masz uprawnień do edycji tej dostępności", 403);
     }
 
-    const participant = await prisma.participant.findUnique({
-      where: { id: participantId },
-    });
+    const { event } = participant;
+    const grid = {
+      ...event,
+      startDate: utcDateKey(event.startDate),
+      endDate: utcDateKey(event.endDate),
+    };
+    const slots = dedupeSlots(body.data.slots);
 
-    if (!participant || participant.eventId !== event.id) {
-      return NextResponse.json(
-        { error: "Uczestnik nie należy do tego wydarzenia" },
-        { status: 400 }
-      );
+    if (!slots.every((slot) => isSlotInGrid(grid, slot))) {
+      return errorResponse("Wybrany termin jest poza zakresem wydarzenia", 400);
     }
 
-    // Use transaction to ensure atomicity and prevent race conditions
     await prisma.$transaction(async (tx: TransactionClient) => {
-      // Delete all existing availabilities for this participant
-      await tx.availability.deleteMany({
-        where: { participantId },
-      });
+      // Locking the participant makes concurrent saves run one after another.
+      // Without it both would insert the same slots and one would fail.
+      await tx.$queryRaw`SELECT "id" FROM "Participant" WHERE "id" = ${participantId} FOR UPDATE`;
 
-      // Create new availabilities
+      await tx.availability.deleteMany({ where: { participantId } });
+
       if (slots.length > 0) {
         await tx.availability.createMany({
-          data: slots.map((slot: { date: string; time: number }) => ({
+          data: slots.map((slot) => ({
             participantId,
             date: new Date(slot.date),
             startTime: slot.time,
@@ -133,24 +122,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       }
     });
 
-    // Fetch updated availabilities
-    const updatedAvailabilities = await prisma.availability.findMany({
-      where: { participantId },
-    });
-
-    return NextResponse.json({
-      success: true,
-      availabilities: updatedAvailabilities.map((a: { date: Date; startTime: number; endTime: number }) => ({
-        date: a.date.toISOString().split("T")[0],
-        startTime: a.startTime,
-        endTime: a.endTime,
-      })),
-    });
+    return NextResponse.json({ success: true });
   } catch (error) {
     console.error("Error updating availability:", error);
-    return NextResponse.json(
-      { error: "Wystąpił błąd podczas aktualizacji dostępności" },
-      { status: 500 }
-    );
+    return errorResponse("Wystąpił błąd podczas aktualizacji dostępności", 500);
   }
 }

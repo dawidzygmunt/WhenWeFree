@@ -19,7 +19,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { pl } from "date-fns/locale";
 import { formatTimeForDisplay } from "@/lib/time-utils";
 import { toast } from "sonner";
@@ -45,21 +45,21 @@ export default function DashboardPage() {
   const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
+    const fetchEvents = async () => {
+      try {
+        const response = await fetch("/api/events");
+        const data = await response.json();
+        setEvents(data.events || []);
+      } catch (error) {
+        console.error("Error fetching events:", error);
+        toast.error("Nie udało się pobrać wydarzeń");
+      } finally {
+        setLoading(false);
+      }
+    };
+
     fetchEvents();
   }, []);
-
-  const fetchEvents = async () => {
-    try {
-      const response = await fetch("/api/events");
-      const data = await response.json();
-      setEvents(data.events || []);
-    } catch (error) {
-      console.error("Error fetching events:", error);
-      toast.error("Nie udało się pobrać wydarzeń");
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const copyLink = async (slug: string) => {
     const url = `${window.location.origin}/event/${slug}`;
@@ -173,11 +173,11 @@ export default function DashboardPage() {
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Calendar className="h-4 w-4" />
                   <span>
-                    {format(new Date(event.startDate), "d MMM", { locale: pl })}
+                    {format(parseISO(event.startDate), "d MMM", { locale: pl })}
                     {event.startDate !== event.endDate && (
                       <>
                         {" - "}
-                        {format(new Date(event.endDate), "d MMM yyyy", {
+                        {format(parseISO(event.endDate), "d MMM yyyy", {
                           locale: pl,
                         })}
                       </>

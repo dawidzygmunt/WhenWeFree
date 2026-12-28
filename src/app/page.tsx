@@ -113,8 +113,8 @@ export default function Home() {
                     <div>
                       <h4 className="font-semibold">Proste i intuicyjne</h4>
                       <p className="text-muted-foreground">
-                        Zaznaczaj dostępność przeciągając palcem lub myszką -
-                        bez zbędnych kliknięć.
+                        Zaznaczaj dostępność przeciągając myszką lub dotykając
+                        terminów na ekranie.
                       </p>
                     </div>
                   </li>
@@ -143,7 +143,7 @@ export default function Home() {
                       <h4 className="font-semibold">Automatyczny zapis</h4>
                       <p className="text-muted-foreground">
                         Zmiany zapisują się automatycznie - nie musisz klikać
-                        "Zapisz".
+                        „Zapisz”.
                       </p>
                     </div>
                   </li>

@@ -23,8 +23,8 @@ model Event {
   title       String
   description String?
 
-  startDate    DateTime
-  endDate      DateTime
+  startDate    DateTime @db.Date
+  endDate      DateTime @db.Date
   startTime    Int      // Minutes from midnight (e.g., 960 = 16:00)
   endTime      Int      // Minutes from midnight (e.g., 1380 = 23:00)
   slotDuration Int      @default(30)
@@ -45,6 +45,10 @@ model Event {
 model Participant {
   id        String   @id @default(cuid())
   name      String
+
+  // SHA-256 of the secret needed to edit; null = created before tokens existed
+  editTokenHash String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -59,7 +63,7 @@ model Participant {
 
 model Availability {
   id        String   @id @default(cuid())
-  date      DateTime
+  date      DateTime @db.Date
   startTime Int
   endTime   Int
 

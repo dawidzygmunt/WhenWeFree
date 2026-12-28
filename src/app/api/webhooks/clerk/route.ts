@@ -67,11 +67,9 @@ export async function POST(req: Request) {
     const { id } = evt.data;
 
     if (id) {
-      await prisma.user.delete({
-        where: { clerkId: id },
-      }).catch(() => {
-        // User might not exist, ignore error
-      });
+      // deleteMany does not fail when the user is already gone. Real errors
+      // propagate as a 500, so Clerk retries the webhook.
+      await prisma.user.deleteMany({ where: { clerkId: id } });
     }
   }
 

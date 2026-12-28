@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { createParticipantSchema } from "@/lib/validations";
+import {
+  errorResponse,
+  isUniqueViolation,
+  parseBody,
+  rateLimit,
+} from "@/lib/api";
+import { createEditToken } from "@/lib/edit-token";
+import { createParticipantSchema, MAX_PARTICIPANTS } from "@/lib/validations";
 
 interface RouteParams {
   params: Promise<{ slug: string }>;
@@ -43,75 +50,65 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   }
 }
 
-// POST /api/events/[slug]/participants - Add or get participant
+// POST /api/events/[slug]/participants - Join the event under a free name
 export async function POST(request: NextRequest, { params }: RouteParams) {
   try {
+    const limited = rateLimit(request, "join", 30);
+    if (limited) return limited;
+
     const { slug } = await params;
-    const body = await request.json();
-
-    const validationResult = createParticipantSchema.safeParse(body);
-
-    if (!validationResult.success) {
-      return NextResponse.json(
-        { error: "Nieprawidłowe dane", details: validationResult.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const { name } = validationResult.data;
+    const body = await parseBody(request, createParticipantSchema);
+    if (body.response) return body.response;
+    const { name } = body.data;
 
     const event = await prisma.event.findUnique({
       where: { slug },
+      select: { id: true, _count: { select: { participants: true } } },
     });
 
     if (!event) {
-      return NextResponse.json(
-        { error: "Wydarzenie nie zostało znalezione" },
-        { status: 404 }
-      );
+      return errorResponse("Wydarzenie nie zostało znalezione", 404);
     }
 
-    // Try to find existing participant or create new one
-    let participant = await prisma.participant.findUnique({
-      where: {
-        eventId_name: {
-          eventId: event.id,
-          name: name.trim(),
-        },
-      },
-      include: {
-        availabilities: true,
-      },
+    const { token, hash } = createEditToken();
+    const eventId_name = { eventId: event.id, name };
+
+    // Participants created before edit tokens existed have no hash.
+    // The first person to join under such a name takes it over.
+    const claimed = await prisma.participant.updateMany({
+      where: { ...eventId_name, editTokenHash: null },
+      data: { editTokenHash: hash },
     });
 
-    if (!participant) {
-      participant = await prisma.participant.create({
-        data: {
-          name: name.trim(),
-          eventId: event.id,
-        },
-        include: {
-          availabilities: true,
-        },
-      });
+    if (claimed.count === 0) {
+      if (event._count.participants >= MAX_PARTICIPANTS) {
+        return errorResponse(
+          `Wydarzenie ma już maksymalną liczbę uczestników (${MAX_PARTICIPANTS})`,
+          409
+        );
+      }
+
+      try {
+        await prisma.participant.create({
+          data: { ...eventId_name, editTokenHash: hash },
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+        return errorResponse(
+          "To imię jest już zajęte. Jeśli to Ty, otwórz swój link do edycji. Jeśli nie, dodaj np. inicjał nazwiska.",
+          409
+        );
+      }
     }
 
-    return NextResponse.json({
-      participant: {
-        id: participant.id,
-        name: participant.name,
-        availabilities: participant.availabilities.map((a: { date: Date; startTime: number; endTime: number }) => ({
-          date: a.date.toISOString().split("T")[0],
-          startTime: a.startTime,
-          endTime: a.endTime,
-        })),
-      },
+    const participant = await prisma.participant.findUniqueOrThrow({
+      where: { eventId_name },
+      select: { id: true, name: true },
     });
+
+    return NextResponse.json({ participant, token }, { status: 201 });
   } catch (error) {
     console.error("Error creating participant:", error);
-    return NextResponse.json(
-      { error: "Wystąpił błąd podczas dodawania uczestnika" },
-      { status: 500 }
-    );
+    return errorResponse("Wystąpił błąd podczas dodawania uczestnika", 500);
   }
 }

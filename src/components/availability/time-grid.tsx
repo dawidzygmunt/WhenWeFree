@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useCallback } from "react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { pl } from "date-fns/locale";
 import { cn } from "@/lib/utils";
 import {
@@ -19,8 +19,8 @@ interface TimeSlot {
 }
 
 interface TimeGridProps {
-  startDate: Date;
-  endDate: Date;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
   startTime: number;
   endTime: number;
   slotDuration: number;
@@ -56,7 +56,7 @@ export function TimeGrid({
   isMobile = false,
 }: TimeGridProps) {
   const dates = useMemo(
-    () => generateDateRange(startDate, endDate),
+    () => generateDateRange(parseISO(startDate), parseISO(endDate)),
     [startDate, endDate]
   );
 
@@ -85,7 +85,6 @@ export function TimeGrid({
     disabled: disabled || mode === "view",
     dates: dateKeys,
     times: timeSlots,
-    isMobile,
   });
 
   // Calculate slots per hour
@@ -145,7 +144,7 @@ export function TimeGrid({
           <div className="w-12 shrink-0 sticky left-0 z-10 bg-background" />
           {dates.map((date, dateIndex) => {
             const dateKey = format(date, "yyyy-MM-dd");
-            const isClickable = isMobile && mode === "edit" && !disabled;
+            const isClickable = mode === "edit" && !disabled;
             return (
               <div
                 key={dateKey}
@@ -154,8 +153,6 @@ export function TimeGrid({
                   isClickable && "cursor-pointer hover:bg-muted select-none"
                 )}
                 style={isClickable ? { touchAction: "manipulation" } : undefined}
-                onTouchStart={isClickable ? (e) => e.stopPropagation() : undefined}
-                onTouchEnd={isClickable ? (e) => e.stopPropagation() : undefined}
                 onClick={isClickable ? () => selectColumn(dateIndex) : undefined}
               >
                 <div className="text-muted-foreground text-[10px]">
@@ -171,6 +168,7 @@ export function TimeGrid({
         {timeSlots.map((time, timeIndex) => {
           const showLabel = isHourStart(time);
           const slotIndexInHour = getSlotIndexInHour(time);
+          const isHourClickable = mode === "edit" && !disabled && showLabel;
           const isLastSlotInHour = slotIndexInHour === slotsPerHour - 1;
 
           return (
@@ -179,29 +177,19 @@ export function TimeGrid({
               className="flex"
               style={{ minWidth: `${48 + dates.length * 50}px` }}
             >
-              {/* Time label - only show for hour starts, clickable on mobile */}
+              {/* Time label - only show for hour starts, click selects the hour */}
               <div
                 className={cn(
                   "w-12 shrink-0 sticky left-0 z-10 bg-background text-right pr-2 flex items-start justify-end",
                   isLastSlotInHour && "border-b",
-                  isMobile && mode === "edit" && !disabled && showLabel && "cursor-pointer hover:bg-muted"
+                  isHourClickable && "cursor-pointer hover:bg-muted"
                 )}
                 style={{
                   height: `${cellHeight}px`,
-                  ...(isMobile && mode === "edit" && !disabled && showLabel ? { touchAction: "manipulation" } : {})
+                  ...(isHourClickable ? { touchAction: "manipulation" } : {})
                 }}
-                onTouchStart={
-                  isMobile && mode === "edit" && !disabled && showLabel
-                    ? (e) => e.stopPropagation()
-                    : undefined
-                }
-                onTouchEnd={
-                  isMobile && mode === "edit" && !disabled && showLabel
-                    ? (e) => e.stopPropagation()
-                    : undefined
-                }
                 onClick={
-                  isMobile && mode === "edit" && !disabled && showLabel
+                  isHourClickable
                     ? () => selectHour(timeIndex, slotsPerHour)
                     : undefined
                 }
@@ -229,7 +217,7 @@ export function TimeGrid({
                   return (
                     <div
                       key={slotKey}
-                      data-slot={slotKey}
+                      data-time-slot={slotKey}
                       className={cn(
                         "flex-1 min-w-[50px] border-l transition-colors",
                         isLastSlotInHour ? "border-b" : "border-b border-b-border/20",
@@ -249,7 +237,7 @@ export function TimeGrid({
                 return (
                   <div
                     key={slotKey}
-                    data-slot={slotKey}
+                    data-time-slot={slotKey}
                     className={cn(
                       "flex-1 min-w-[50px] border-l transition-colors cursor-pointer",
                       isLastSlotInHour ? "border-b" : "border-b border-b-border/20",
