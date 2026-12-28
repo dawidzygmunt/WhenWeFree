@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import prisma from "@/lib/prisma";
+import { utcDateKey } from "@/lib/time-utils";
 
 interface RouteParams {
   params: Promise<{ slug: string }>;
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     for (const participant of event.participants) {
       for (const slot of participant.availabilities) {
-        const dateKey = slot.date.toISOString().split("T")[0];
+        const dateKey = utcDateKey(slot.date);
 
         if (!availability[dateKey]) {
           availability[dateKey] = {};
@@ -54,8 +55,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         slug: event.slug,
         title: event.title,
         description: event.description,
-        startDate: event.startDate,
-        endDate: event.endDate,
+        startDate: utcDateKey(event.startDate),
+        endDate: utcDateKey(event.endDate),
         startTime: event.startTime,
         endTime: event.endTime,
         slotDuration: event.slotDuration,

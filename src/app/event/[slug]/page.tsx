@@ -24,42 +24,43 @@ import {
   Users,
   CheckCircle,
   ArrowLeft,
+  Link as LinkIcon,
 } from "lucide-react";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { pl } from "date-fns/locale";
+import { getAllSlots, getParticipantSlots } from "@/lib/availability";
+import {
+  buildEditLink,
+  forgetParticipant,
+  loadParticipant,
+  parseEditHash,
+  storeParticipant,
+  type ParticipantIdentity,
+} from "@/lib/participant-identity";
 import { formatTimeForDisplay } from "@/lib/time-utils";
 import { toast } from "sonner";
-import { Toaster } from "@/components/ui/sonner";
+import { useAutosave } from "@/hooks/use-autosave";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import type { EventResponse, TimeSlot } from "@/types";
 
-interface TimeSlot {
-  date: string;
-  time: number;
+// Browsers allow 64 KB of keepalive bodies in total, so leave room for two saves
+const MAX_KEEPALIVE_LENGTH = 30_000;
+
+interface AvailabilityChange {
+  identity: ParticipantIdentity;
+  slots: TimeSlot[];
 }
 
-interface Event {
-  id: string;
-  slug: string;
-  title: string;
-  description: string | null;
-  startDate: string;
-  endDate: string;
-  startTime: number;
-  endTime: number;
-  slotDuration: number;
-  timezone: string;
-}
-
-interface Participant {
-  id: string;
-  name: string;
-}
-
-interface EventData {
-  event: Event;
-  participants: Participant[];
-  availability: Record<string, Record<number, string[]>>;
-  totalParticipants: number;
+async function fetchEvent(slug: string): Promise<EventResponse> {
+  const response = await fetch(`/api/events/${slug}`);
+  if (!response.ok) {
+    throw new Error(
+      response.status === 404
+        ? "Wydarzenie nie zostało znalezione"
+        : "Wystąpił błąd podczas pobierania wydarzenia"
+    );
+  }
+  return response.json();
 }
 
 export default function EventPage({
@@ -67,21 +68,23 @@ export default function EventPage({
 }: {
   params: Promise<{ slug: string }>;
 }) {
-  const resolvedParams = use(params);
+  const { slug } = use(params);
 
   const [loading, setLoading] = useState(true);
-  const [eventData, setEventData] = useState<EventData | null>(null);
+  const [eventData, setEventData] = useState<EventResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const eventId = eventData?.event.id;
 
   // Participant state
   const [participantName, setParticipantName] = useState("");
-  const [participantId, setParticipantId] = useState<string | null>(null);
+  const [identity, setIdentity] = useState<ParticipantIdentity | null>(null);
+  const participantId = identity?.id;
   const [joiningEvent, setJoiningEvent] = useState(false);
 
   // Availability state
   const [selectedSlots, setSelectedSlots] = useState<TimeSlot[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  // Counts local edits, to detect the ones made while a refresh was running
+  const editCount = useRef(0);
 
   // View mode
   const [viewMode, setViewMode] = useState<"edit" | "view">("edit");
@@ -89,54 +92,151 @@ export default function EventPage({
   // Mobile detection
   const isMobile = useIsMobile();
 
-  // Refs for debouncing and request cancellation
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  // Fetch event data
+  // Load the event and recognise a returning participant
   useEffect(() => {
-    const fetchEvent = async () => {
+    let cancelled = false;
+
+    const load = async () => {
       try {
-        const response = await fetch(`/api/events/${resolvedParams.slug}`);
-        if (!response.ok) {
-          if (response.status === 404) {
-            setError("Wydarzenie nie zostało znalezione");
-          } else {
-            setError("Wystąpił błąd podczas pobierania wydarzenia");
-          }
-          return;
+        const data = await fetchEvent(slug);
+        if (cancelled) return;
+
+        const { event, participants, availability } = data;
+        const stored = loadParticipant(event.id);
+        const linked = parseEditHash(window.location.hash);
+        const known = [linked, stored.identity]
+          .filter((candidate) => candidate !== null)
+          .map((candidate) => ({
+            identity: candidate,
+            participant: participants.find((p) => p.id === candidate.id),
+          }))
+          .find(({ participant }) => participant);
+
+        if (linked) {
+          // Keep the secret out of the address bar, so it is not shared by accident
+          window.history.replaceState(
+            window.history.state,
+            "",
+            window.location.pathname + window.location.search
+          );
         }
-        const data = await response.json();
+
+        if (known?.participant) {
+          const { name } = known.participant;
+          storeParticipant(event.id, known.identity, name);
+          setIdentity(known.identity);
+          setParticipantName(name);
+          setSelectedSlots(
+            getParticipantSlots(event, availability, known.identity.id)
+          );
+        } else {
+          setParticipantName(stored.name);
+        }
         setEventData(data);
       } catch (err) {
+        if (cancelled) return;
         console.error("Error fetching event:", err);
-        setError("Wystąpił błąd podczas pobierania wydarzenia");
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Wystąpił błąd podczas pobierania wydarzenia"
+        );
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
-    fetchEvent();
-  }, [resolvedParams.slug]);
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
 
-  // Check for saved participant in localStorage
+  const saveAvailability = useCallback(
+    async ({ identity, slots }: AvailabilityChange) => {
+      const body = JSON.stringify({
+        participantId: identity.id,
+        token: identity.token,
+        slots,
+      });
+
+      try {
+        const response = await fetch(`/api/events/${slug}/availability`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body,
+          // Lets the request finish after the page is closed
+          keepalive: body.length <= MAX_KEEPALIVE_LENGTH,
+        });
+
+        if (response.status === 403 && eventId) {
+          forgetParticipant(eventId);
+          setIdentity(null);
+          setSelectedSlots([]);
+        }
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || "Nie udało się zapisać zmian");
+        }
+      } catch (err) {
+        console.error("Error saving availability:", err);
+        toast.error(
+          err instanceof Error && !(err instanceof TypeError)
+            ? err.message
+            : "Nie udało się zapisać zmian. Sprawdź połączenie."
+        );
+        throw err;
+      }
+
+      // The save succeeded, so a failed heatmap refresh is not worth an error
+      fetchEvent(slug).then(setEventData, (err) =>
+        console.error("Error refreshing event:", err)
+      );
+    },
+    [slug, eventId]
+  );
+
+  const { schedule, discard, hasUnsaved, sendPending, saving, lastSaved } =
+    useAutosave(saveAvailability);
+
+  // A pending change of a participant who lost access must not be retried
   useEffect(() => {
-    if (!eventData) return;
+    if (!identity) discard();
+  }, [identity, discard]);
 
-    const savedParticipant = localStorage.getItem(
-      `participant_${eventData.event.id}`
-    );
-    if (savedParticipant) {
-      const { id, name, slots } = JSON.parse(savedParticipant);
-      setParticipantId(id);
-      setParticipantName(name);
-      setSelectedSlots(slots || []);
-    }
-  }, [eventData]);
+  // Coming back to the tab: pick up changes made on other devices
+  useEffect(() => {
+    const onVisible = async () => {
+      if (document.visibilityState !== "visible") return;
+      if (hasUnsaved()) {
+        sendPending();
+        return;
+      }
 
-  // Join event
-  const handleJoinEvent = async () => {
-    if (!participantName.trim()) {
+      const editsBefore = editCount.current;
+      try {
+        const data = await fetchEvent(slug);
+        setEventData(data);
+        if (participantId && editCount.current === editsBefore) {
+          setSelectedSlots(
+            getParticipantSlots(data.event, data.availability, participantId)
+          );
+        }
+      } catch (err) {
+        console.error("Error refreshing event:", err);
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [slug, participantId, hasUnsaved, sendPending]);
+
+  const handleJoinEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (joiningEvent || !eventId) return;
+
+    const name = participantName.trim();
+    if (!name) {
       toast.error("Podaj swoje imię");
       return;
     }
@@ -144,53 +244,32 @@ export default function EventPage({
     setJoiningEvent(true);
 
     try {
-      const response = await fetch(
-        `/api/events/${resolvedParams.slug}/participants`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: participantName.trim() }),
-        }
-      );
-
+      const response = await fetch(`/api/events/${slug}/participants`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
       const data = await response.json();
 
       if (!response.ok) {
         throw new Error(data.error || "Wystąpił błąd");
       }
 
-      setParticipantId(data.participant.id);
+      const joined: ParticipantIdentity = {
+        id: data.participant.id,
+        token: data.token,
+      };
+      storeParticipant(eventId, joined, data.participant.name);
 
-      // Load existing availability if returning participant
-      if (data.participant.availabilities?.length > 0) {
-        const slots = data.participant.availabilities.map(
-          (a: { date: string; startTime: number }) => ({
-            date: a.date,
-            time: a.startTime,
-          })
-        );
-        setSelectedSlots(slots);
-      }
-
-      // Save to localStorage
-      localStorage.setItem(
-        `participant_${eventData?.event.id}`,
-        JSON.stringify({
-          id: data.participant.id,
-          name: participantName.trim(),
-          slots: data.participant.availabilities?.map(
-            (a: { date: string; startTime: number }) => ({
-              date: a.date,
-              time: a.startTime,
-            })
-          ) || [],
-        })
+      // Load slots before enabling edits: an older participant may have some
+      const refreshed = await fetchEvent(slug);
+      setEventData(refreshed);
+      setSelectedSlots(
+        getParticipantSlots(refreshed.event, refreshed.availability, joined.id)
       );
-
-      // Refresh event data
-      const eventResponse = await fetch(`/api/events/${resolvedParams.slug}`);
-      const eventDataNew = await eventResponse.json();
-      setEventData(eventDataNew);
+      setParticipantName(data.participant.name);
+      setIdentity(joined);
+      setViewMode("edit");
 
       toast.success("Dołączyłeś do wydarzenia!");
     } catch (err) {
@@ -203,92 +282,26 @@ export default function EventPage({
     }
   };
 
-  // Save availability with AbortController to cancel in-flight requests
-  const saveAvailability = useCallback(
-    async (slots: TimeSlot[], signal: AbortSignal) => {
-      if (!participantId) return;
-
-      setSaving(true);
-
-      try {
-        const response = await fetch(
-          `/api/events/${resolvedParams.slug}/availability`,
-          {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              participantId,
-              slots,
-            }),
-            signal,
-          }
-        );
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          console.error("Save failed:", response.status, errorData);
-          throw new Error(errorData.error || "Failed to save");
-        }
-
-        setLastSaved(new Date());
-
-        // Update localStorage
-        localStorage.setItem(
-          `participant_${eventData?.event.id}`,
-          JSON.stringify({
-            id: participantId,
-            name: participantName,
-            slots,
-          })
-        );
-
-        // Refresh event data for heatmap (also cancellable)
-        const eventResponse = await fetch(`/api/events/${resolvedParams.slug}`, { signal });
-        const eventDataNew = await eventResponse.json();
-        setEventData(eventDataNew);
-      } catch (err) {
-        // Don't show error if request was aborted (user clicked again)
-        if (err instanceof Error && err.name === "AbortError") {
-          return;
-        }
-        console.error("Error saving availability:", err);
-        toast.error("Nie udało się zapisać zmian");
-      } finally {
-        setSaving(false);
-      }
-    },
-    [participantId, resolvedParams.slug, participantName, eventData?.event.id]
-  );
-
-  // Handle selection change with proper debounce and request cancellation
   const handleSelectionChange = useCallback(
     (slots: TimeSlot[]) => {
+      if (!identity) return;
+      editCount.current++;
       setSelectedSlots(slots);
-
-      // Don't save if not logged in as participant
-      if (!participantId) return;
-
-      // Clear previous timeout
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-      }
-
-      // Abort previous in-flight request
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-
-      // Create new AbortController for this request
-      const abortController = new AbortController();
-      abortControllerRef.current = abortController;
-
-      // Debounce save with longer delay
-      saveTimeoutRef.current = setTimeout(() => {
-        saveAvailability(slots, abortController.signal);
-      }, 600);
+      schedule({ identity, slots });
     },
-    [saveAvailability, participantId]
+    [identity, schedule]
   );
+
+  const copyEditLink = async () => {
+    if (!identity) return;
+    const eventUrl = `${window.location.origin}/event/${slug}`;
+    try {
+      await navigator.clipboard.writeText(buildEditLink(eventUrl, identity));
+      toast.success("Skopiowano Twój link do edycji. Nie udostępniaj go innym.");
+    } catch {
+      toast.error("Nie udało się skopiować linku");
+    }
+  };
 
   if (loading) {
     return (
@@ -329,8 +342,6 @@ export default function EventPage({
 
   return (
     <div className="min-h-screen bg-muted/30">
-      <Toaster position="top-center" />
-
       {/* Header */}
       <header className="bg-background border-b sticky top-0 z-50">
         <div className="container py-4">
@@ -366,11 +377,11 @@ export default function EventPage({
             <div className="flex items-center gap-1">
               <Calendar className="h-4 w-4" />
               <span>
-                {format(new Date(event.startDate), "d MMM", { locale: pl })}
+                {format(parseISO(event.startDate), "d MMM", { locale: pl })}
                 {event.startDate !== event.endDate && (
                   <>
                     {" - "}
-                    {format(new Date(event.endDate), "d MMM yyyy", {
+                    {format(parseISO(event.endDate), "d MMM yyyy", {
                       locale: pl,
                     })}
                   </>
@@ -381,7 +392,7 @@ export default function EventPage({
               <Clock className="h-4 w-4" />
               <span>
                 {formatTimeForDisplay(event.startTime)} -{" "}
-                {formatTimeForDisplay(event.endTime)}
+                {formatTimeForDisplay(event.endTime)} ({event.timezone})
               </span>
             </div>
           </div>
@@ -390,7 +401,7 @@ export default function EventPage({
 
       <main className="container py-6 space-y-6">
         {/* Join form or participant info */}
-        {!participantId ? (
+        {!identity ? (
           <Card>
             <CardHeader>
               <CardTitle>Dołącz do wydarzenia</CardTitle>
@@ -399,7 +410,7 @@ export default function EventPage({
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="flex gap-4">
+              <form className="flex gap-4" onSubmit={handleJoinEvent}>
                 <div className="flex-1">
                   <Label htmlFor="name" className="sr-only">
                     Twoje imię
@@ -409,19 +420,16 @@ export default function EventPage({
                     placeholder="Twoje imię"
                     value={participantName}
                     onChange={(e) => setParticipantName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleJoinEvent();
-                    }}
                     maxLength={50}
                   />
                 </div>
-                <Button onClick={handleJoinEvent} disabled={joiningEvent}>
+                <Button type="submit" disabled={joiningEvent}>
                   {joiningEvent && (
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   )}
                   Dołącz
                 </Button>
-              </div>
+              </form>
             </CardContent>
           </Card>
         ) : (
@@ -434,22 +442,10 @@ export default function EventPage({
                   </p>
                   <p className="font-medium">{participantName}</p>
                 </div>
-                <div className="flex gap-2">
-                  <Button
-                    variant={viewMode === "edit" ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setViewMode("edit")}
-                  >
-                    Edytuj dostępność
-                  </Button>
-                  <Button
-                    variant={viewMode === "view" ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setViewMode("view")}
-                  >
-                    Zobacz wszystkich
-                  </Button>
-                </div>
+                <Button variant="outline" size="sm" onClick={copyEditLink}>
+                  <LinkIcon className="h-4 w-4 mr-2" />
+                  Kopiuj mój link do edycji
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -467,30 +463,34 @@ export default function EventPage({
               {viewMode === "edit"
                 ? (isMobile
                     ? "Dotknij sloty lub nagłówki dni, aby zaznaczać dostępność"
-                    : "Kliknij i przeciągnij, aby zaznaczyć kiedy jesteś dostępny")
+                    : "Kliknij i przeciągnij myszą albo dotykaj slotów i nagłówków dni")
                 : "Ciemniejszy kolor = więcej osób dostępnych"}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="flex gap-2">
+              <Button
+                variant={viewMode === "edit" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setViewMode("edit")}
+              >
+                Edytuj dostępność
+              </Button>
+              <Button
+                variant={viewMode === "view" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setViewMode("view")}
+              >
+                Zobacz wszystkich
+              </Button>
+            </div>
             <AvailabilityLegend mode={viewMode} />
             {isMobile && viewMode === "edit" && participantId && (
               <div className="flex gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    // Select all slots
-                    const allSlots: TimeSlot[] = [];
-                    const startDateObj = new Date(event.startDate);
-                    const endDateObj = new Date(event.endDate);
-                    for (let d = new Date(startDateObj); d <= endDateObj; d.setDate(d.getDate() + 1)) {
-                      const dateKey = format(d, "yyyy-MM-dd");
-                      for (let t = event.startTime; t < event.endTime; t += event.slotDuration) {
-                        allSlots.push({ date: dateKey, time: t });
-                      }
-                    }
-                    handleSelectionChange(allSlots);
-                  }}
+                  onClick={() => handleSelectionChange(getAllSlots(event))}
                 >
                   Zaznacz wszystko
                 </Button>
@@ -505,14 +505,14 @@ export default function EventPage({
             )}
             <Separator />
             <TimeGrid
-              startDate={new Date(event.startDate)}
-              endDate={new Date(event.endDate)}
+              startDate={event.startDate}
+              endDate={event.endDate}
               startTime={event.startTime}
               endTime={event.endTime}
               slotDuration={event.slotDuration}
               selectedSlots={selectedSlots}
               onSelectionChange={handleSelectionChange}
-              disabled={!participantId}
+              disabled={!identity}
               mode={viewMode}
               heatmapData={viewMode === "view" ? availability : undefined}
               totalParticipants={totalParticipants}
@@ -527,7 +527,7 @@ export default function EventPage({
           <CardContent className="pt-6">
             <ParticipantList
               participants={participants}
-              currentParticipantId={participantId || undefined}
+              currentParticipantId={participantId}
             />
           </CardContent>
         </Card>
