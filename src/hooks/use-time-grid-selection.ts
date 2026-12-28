@@ -262,31 +262,6 @@ export function useTimeGridSelection({
     [disabled, dates, times, existingSelection, onSelectionChange]
   );
 
-  const selectRow = useCallback(
-    (timeIndex: number) => {
-      if (disabled || timeIndex < 0 || timeIndex >= times.length) return;
-
-      const time = times[timeIndex];
-      const rowSlots = dates.map((dateKey) => createSlotKey(dateKey, time));
-
-      // Check if all slots in row are already selected
-      const allSelected = rowSlots.every((slot) => existingSelection.has(slot));
-
-      const newSelection = new Set(existingSelection);
-      if (allSelected) {
-        // Deselect all in row
-        rowSlots.forEach((slot) => newSelection.delete(slot));
-      } else {
-        // Select all in row
-        rowSlots.forEach((slot) => newSelection.add(slot));
-      }
-
-      const slots = Array.from(newSelection).map(parseSlotKey);
-      onSelectionChange(slots);
-    },
-    [disabled, dates, times, existingSelection, onSelectionChange]
-  );
-
   // Select all rows within an hour (from startTimeIndex for slotsPerHour count)
   const selectHour = useCallback(
     (startTimeIndex: number, slotsPerHour: number) => {
@@ -319,25 +294,6 @@ export function useTimeGridSelection({
     [disabled, dates, times, existingSelection, onSelectionChange]
   );
 
-  const selectAll = useCallback(() => {
-    if (disabled) return;
-
-    const allSlots: string[] = [];
-    dates.forEach((dateKey) => {
-      times.forEach((time) => {
-        allSlots.push(createSlotKey(dateKey, time));
-      });
-    });
-
-    const slots = allSlots.map(parseSlotKey);
-    onSelectionChange(slots);
-  }, [disabled, dates, times, onSelectionChange]);
-
-  const clearAll = useCallback(() => {
-    if (disabled) return;
-    onSelectionChange([]);
-  }, [disabled, onSelectionChange]);
-
   // Calculate slot state for rendering
   const getSlotState = useCallback(
     (slotKey: string): "empty" | "selected" | "selecting" | "deselecting" => {
@@ -363,10 +319,7 @@ export function useTimeGridSelection({
     getSlotState,
     // Bulk selection functions
     selectColumn,
-    selectRow,
     selectHour,
-    selectAll,
-    clearAll,
     handlers: {
       onPointerDown: handlePointerDown,
       onPointerMove: handlePointerMove,

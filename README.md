@@ -1,36 +1,58 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# WhenWeFree
 
-## Getting Started
+Aplikacja do szukania wspólnego terminu. Organizator tworzy wydarzenie i wysyła link, a uczestnicy bez zakładania konta zaznaczają, kiedy mogą.
 
-First, run the development server:
+**Technologie:** Next.js 16 (App Router), React 19, TypeScript, PostgreSQL + Prisma, Clerk, Tailwind CSS, Vitest, Playwright.
+
+## Uruchomienie
+
+Potrzebujesz Node.js 22, Dockera i darmowego konta [Clerk](https://dashboard.clerk.com).
 
 ```bash
+npm install
+cp .env.example .env   # uzupełnij klucze Clerk
+npm run db:up          # PostgreSQL w Dockerze, port 5432
+npm run db:migrate
+npx prisma generate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Aplikacja działa pod adresem http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Testy
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Testy integracyjne i E2E korzystają z osobnej bazy w Dockerze (port 5433, dane tylko w pamięci). Migracje uruchamiają się same.
 
-## Learn More
+```bash
+npm run db:test:up
+npx playwright install chromium   # tylko za pierwszym razem
+```
 
-To learn more about Next.js, take a look at the following resources:
+| Polecenie | Co sprawdza | Baza |
+|---|---|---|
+| `npm test` | funkcje, hooki, komponenty i strony (jsdom) | nie |
+| `npm run test:integration` | API na prawdziwym PostgreSQL, webhook, migracje | tak |
+| `npm run test:coverage` | oba powyższe z progami pokrycia | tak |
+| `npm run test:e2e` | zbudowana aplikacja w przeglądarce: komputer, telefon, tablet | tak |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- Testy czyszczą swoją bazę, dlatego nie uruchomią się na bazie bez `test` lub `e2e` w nazwie.
+- W testach podstawiony jest tylko Clerk. Dlatego E2E obejmują ścieżki bez logowania, a panel organizatora sprawdzają testy komponentów i API.
+- `npm run test:e2e` buduje aplikację z fikcyjnym kluczem Clerk. Przed `npm start` zbuduj ją ponownie przez `npm run build`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+GitHub Actions (`.github/workflows/ci.yml`) uruchamia lint, typy, build i wszystkie testy przy każdym pushu.
 
-## Deploy on Vercel
+## Wdrożenie
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Build nie zmienia bazy. Przed startem nowej wersji uruchom migracje z `DATABASE_URL` bazy produkcyjnej:
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run db:migrate
+```
+
+## Struktura
+
+- `src/app`: strony i API (`api/events`, `api/webhooks/clerk`)
+- `src/components`, `src/hooks`: interfejs, siatka terminów, autozapis
+- `src/lib`: walidacja, daty, tokeny edycji, limity
+- `prisma`: schemat i migracje
+- `tests`: `unit`, `components`, `integration`, `e2e`
