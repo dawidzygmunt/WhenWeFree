@@ -40,9 +40,13 @@ export async function POST(req: Request) {
   const eventType = evt.type;
 
   if (eventType === "user.created" || eventType === "user.updated") {
-    const { id, email_addresses, first_name, last_name } = evt.data;
+    const { id, email_addresses, primary_email_address_id, first_name, last_name } =
+      evt.data;
 
-    const email = email_addresses?.[0]?.email_address;
+    const email = (
+      email_addresses?.find((address) => address.id === primary_email_address_id) ??
+      email_addresses?.[0]
+    )?.email_address;
     const name = [first_name, last_name].filter(Boolean).join(" ") || null;
 
     if (!email) {

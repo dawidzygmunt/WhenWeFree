@@ -35,20 +35,16 @@ export async function POST(request: NextRequest) {
     if (body.response) return body.response;
     const { data } = body;
 
-    // Find or create user
-    let user = await prisma.user.findUnique({
-      where: { clerkId: userId },
+    // Normally the Clerk webhook creates the user; this covers a late webhook.
+    // The insert is skipped when the user exists, so parallel requests are safe.
+    await prisma.user.createMany({
+      data: {
+        clerkId: userId,
+        email: `${userId}@placeholder.com`, // Will be updated by webhook
+      },
+      skipDuplicates: true,
     });
-
-    if (!user) {
-      // Create user if doesn't exist (fallback for webhook)
-      user = await prisma.user.create({
-        data: {
-          clerkId: userId,
-          email: `${userId}@placeholder.com`, // Will be updated by webhook
-        },
-      });
-    }
+    const user = await prisma.user.findUniqueOrThrow({ where: { clerkId: userId } });
 
     // Generate unique slug
     const slug = `${data.title

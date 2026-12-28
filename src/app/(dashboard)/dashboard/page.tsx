@@ -48,6 +48,7 @@ export default function DashboardPage() {
     const fetchEvents = async () => {
       try {
         const response = await fetch("/api/events");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         setEvents(data.events || []);
       } catch (error) {
@@ -63,8 +64,12 @@ export default function DashboardPage() {
 
   const copyLink = async (slug: string) => {
     const url = `${window.location.origin}/event/${slug}`;
-    await navigator.clipboard.writeText(url);
-    toast.success("Link skopiowany do schowka!");
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Link skopiowany do schowka!");
+    } catch {
+      toast.error("Nie udało się skopiować linku");
+    }
   };
 
   const deleteEvent = async (slug: string) => {
@@ -207,6 +212,7 @@ export default function DashboardPage() {
                   <Button
                     variant="ghost"
                     size="sm"
+                    aria-label={`Usuń wydarzenie ${event.title}`}
                     className="text-destructive hover:text-destructive hover:bg-destructive/10"
                     onClick={() => deleteEvent(event.slug)}
                     disabled={deleting === event.slug}

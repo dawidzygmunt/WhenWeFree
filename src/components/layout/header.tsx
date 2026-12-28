@@ -72,6 +72,8 @@ export function Header() {
           {/* Mobile menu button */}
           <button
             className="md:hidden p-2"
+            aria-label={mobileMenuOpen ? "Zamknij menu" : "Otwórz menu"}
+            aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
           >
             {mobileMenuOpen ? (
